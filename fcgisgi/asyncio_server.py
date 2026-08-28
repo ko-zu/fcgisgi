@@ -33,6 +33,7 @@ class FastCGIASGIProtocol(asyncio.Protocol):
             force_script_name=self.server.force_script_name,
             lifespan_state=self.server.lifespan_state,
             shutdown_timeout=self.server.kwargs.get("shutdown_timeout", 55.0),
+            server=self.server,
         )
 
     def data_received(self, data):
@@ -118,6 +119,7 @@ class Server:
         self.force_script_name = kwargs.get("force_script_name")
         self.kwargs = kwargs
         self.startup_complete = not is_asgi
+        self._startup_failed = False
         self._stop_event = None
         self._lifespan_task = None
         self._lifespan_queue = None
@@ -154,7 +156,11 @@ class Server:
                     await asyncio.wait_for(self._startup_event.wait(), timeout=timeout)
                 except TimeoutError:
                     logger.error("ASGI Lifespan startup timed out")
-                self.startup_complete = True
+                    self._startup_failed = True
+                if self._startup_failed:
+                    logger.error("ASGI lifespan startup failed; will respond with OVERLOADED and shutdown")
+                else:
+                    self.startup_complete = True
 
             # 2. Setup Signals
             # SIGINT (Ctrl+C) is handled by asyncio itself (raising CancelledError),
@@ -242,6 +248,17 @@ class Server:
             else:
                 server = await self.loop.create_server(protocol_factory, host=bind_address[0], port=bind_address[1])
 
+            if self.is_asgi and self._startup_failed:
+                # Already-received requests will have been answered with
+                # OVERLOADED (via dynamic startup_complete check); give a
+                # brief window for that to flush, then stop accepting.
+                # 0.5s is chosen over 0.2s because a 0.2s window proved too
+                # tight in practice (e.g., a connection at 0.15s leaves only
+                # ~0.05s before shutdown, which races with loop scheduling
+                # and can drop the OVERLOADED response). 0.5s is still
+                # negligible vs. the default 55s startup timeout and keeps
+                # shutdown prompt while making the grace window robust.
+                self.loop.call_later(0.5, self.stop)
             await self._stop_event.wait()
         finally:
             # Close dup fd if still owned (bind failure before transfer).
@@ -365,17 +382,20 @@ class Server:
                 self._startup_event.set()
             elif message["type"] == "lifespan.shutdown.complete":
                 self._shutdown_event.set()
-            elif message["type"] in (
-                "lifespan.startup.failed",
-                "lifespan.shutdown.failed",
-            ):
+            elif message["type"] == "lifespan.startup.failed":
+                self._startup_failed = True
+                logger.error(f"ASGI lifespan startup failed: {message.get('message', '')}")
+                self._startup_event.set()
+                self._shutdown_event.set()
+            elif message["type"] == "lifespan.shutdown.failed":
                 self._startup_event.set()
                 self._shutdown_event.set()
 
         try:
             await self.app(scope, receive, send)
         except Exception:
-            pass
+            logger.exception("ASGI lifespan failed")
+            self._startup_failed = True
         finally:
             self._startup_event.set()
             self._shutdown_event.set()

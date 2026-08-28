@@ -47,6 +47,7 @@ class ASGIAdapter:
         force_script_name: str | None = None,
         lifespan_state: dict[str, Any] | None = None,
         shutdown_timeout: float = 55.0,
+        server: Any | None = None,
     ):
         self.app = app
         self.send_func = send_func
@@ -55,10 +56,19 @@ class ASGIAdapter:
         self._requests: dict[int, ASGIRequest] = {}
         self._keep_conn = True
         self._startup_complete = startup_complete
+        self.server = server
         self.force_script_name = force_script_name
         self.lifespan_state = lifespan_state or {}
         self.shutdown_timeout = shutdown_timeout
         self._cancel_tasks = set()
+
+    def _is_startup_complete(self) -> bool:
+        # Prefer the live server flag when available so that a later
+        # lifespan failure is immediately visible as OVERLOADED without
+        # depending on the snapshot taken at connection_made.
+        if self.server is not None:
+            return self.server.startup_complete
+        return self._startup_complete
 
     def handle_data(self, data: bytes):
         events = self.fcgi.feed_data(data)
@@ -71,7 +81,7 @@ class ASGIAdapter:
                 self.send_func(self.fcgi.send_end_request(event.request_id, 0, 3))
                 return
 
-            if not self._startup_complete:
+            if not self._is_startup_complete():
                 self.send_func(self.fcgi.send_end_request(event.request_id, 0, FCGI_OVERLOADED))
                 return
 

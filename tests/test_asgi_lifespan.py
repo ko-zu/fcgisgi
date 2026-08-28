@@ -46,10 +46,14 @@ class TestASGILifespan(unittest.IsolatedAsyncioTestCase):
         server = Server(slow_app, startup_timeout=0.1, shutdown_timeout=0.1)
         server_task = asyncio.create_task(server.run(("127.0.0.1", 0)))
 
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.5)
 
-        self.assertTrue(server.startup_complete)
-        server.stop()
+        # On timeout, server marks startup as failed, will respond with
+        # OVERLOADED for any received requests and then shutdown.
+        self.assertFalse(server.startup_complete)
+        self.assertTrue(server._startup_failed)
+        if not server_task.done():
+            server.stop()
         await server_task
 
 
