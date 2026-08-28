@@ -211,17 +211,17 @@ class Server:
             server = await self.loop.create_server(protocol_factory, host=bind_address[0], port=bind_address[1])
 
         try:
-            async with server:
-                await self._stop_event.wait()
+            await self._stop_event.wait()
         finally:
             # 4. Graceful Shutdown
-            # First, signal all active protocols to abort their tasks
+            # Stop accepting new connections.
+            server.close()
+
+            # Signal all active protocols to abort their in-flight requests,
+            # releasing any workers/tasks blocked on request input.
             for proto in list(self.protocols):
                 if proto.adapter:
                     proto.adapter.close_all()
-
-            server.close()
-            await server.wait_closed()
 
             shutdown_timeout = self.kwargs.get("shutdown_timeout", 55.0)
             if self.is_asgi:
@@ -250,6 +250,15 @@ class Server:
                     await asyncio.wait_for(asyncio.to_thread(executor.shutdown), timeout=shutdown_timeout)
                 except TimeoutError:
                     logger.error("WSGI thread pool shutdown timed out")
+
+            # Close any remaining transports so that wait_closed() cannot block
+            # on a client that keeps its socket open. Since Python 3.12,
+            # Server.wait_closed() waits for all active connections to end.
+            for proto in list(self.protocols):
+                if proto.transport is not None and not proto.transport.is_closing():
+                    proto.transport.close()
+
+            await server.wait_closed()
 
     async def _run_lifespan(self):
         scope = {
