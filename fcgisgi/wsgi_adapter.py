@@ -180,12 +180,12 @@ class WSGIAdapter:
         elif isinstance(event, StdinReceived):
             req = self._requests.get(event.request_id)
             if req:
-                self.spawn_func(req.stdin.put, (event.data,))
+                req.stdin.put(event.data)
 
         elif isinstance(event, EndOfStdin):
             req = self._requests.get(event.request_id)
             if req:
-                self.spawn_func(req.stdin.put_eof, ())
+                req.stdin.put_eof()
 
         elif isinstance(event, AbortRequest):
             self._abort_request(event.request_id)
@@ -202,7 +202,7 @@ class WSGIAdapter:
         req = self._requests.get(request_id)
         if req and not req.aborted:
             req.aborted = True
-            self.spawn_func(req.stdin.abort, ())
+            req.stdin.abort()
 
     def close_all(self):
         for rid in list(self._requests.keys()):
