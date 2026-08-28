@@ -139,126 +139,213 @@ class Server:
         self.loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
 
-        # 1. Start Lifespan for ASGI
-        if self.is_asgi:
-            self._lifespan_queue = asyncio.Queue()
-            self._lifespan_task = asyncio.create_task(self._run_lifespan())
-            await self._lifespan_queue.put({"type": "lifespan.startup"})
-            try:
-                timeout = self.kwargs.get("startup_timeout", 55.0)
-                await asyncio.wait_for(self._startup_event.wait(), timeout=timeout)
-            except TimeoutError:
-                logger.error("ASGI Lifespan startup timed out")
-            self.startup_complete = True
-
-        # 2. Setup Signals
-        # SIGINT (Ctrl+C) is handled by asyncio itself (raising CancelledError),
-        # so we only explicitly handle SIGTERM for graceful shutdown.
-        self.loop.add_signal_handler(signal.SIGTERM, self.stop)
-
-        # 3. Setup Socket and Server
         executor = None
-        if not self.is_asgi:
-            from concurrent.futures import ThreadPoolExecutor
-
-            executor = ThreadPoolExecutor(
-                max_workers=self.kwargs.get("max_workers"),
-                thread_name_prefix="wsgi-worker",
-            )
-
-        def protocol_factory():
-            if self.is_asgi:
-                return FastCGIASGIProtocol(self.app, self)
-            else:
-                return FastCGIWSGIProtocol(self.app, executor, self)
-
-        if bind_address is None:
-            # Use socket.fromfd to probe the family without closing the original fd=0.
-            try:
-                probe_sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, socket.AF_INET, socket.SOCK_STREAM)
-                try:
-                    # 39 is SO_DOMAIN on Linux.
-                    family = probe_sock.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_DOMAIN", 39))
-                except (AttributeError, OSError):
-                    family = socket.AF_INET
-                probe_sock.close()
-            except Exception:
-                family = socket.AF_INET
-
-            if family == socket.AF_UNIX:
-                sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, socket.AF_UNIX, socket.SOCK_STREAM)
-                import sys
-
-                if sys.version_info >= (3, 13):
-                    server = await self.loop.create_unix_server(protocol_factory, sock=sock, cleanup_socket=False)
-                else:
-                    server = await self.loop.create_unix_server(protocol_factory, sock=sock)
-            else:
-                sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, family, socket.SOCK_STREAM)
-                server = await self.loop.create_server(protocol_factory, sock=sock)
-        elif isinstance(bind_address, str):
-            if os.path.exists(bind_address):
-                import stat
-
-                try:
-                    st = os.stat(bind_address)
-                    if stat.S_ISSOCK(st.st_mode):
-                        os.unlink(bind_address)
-                except OSError:
-                    pass
-            server = await self.loop.create_unix_server(protocol_factory, path=bind_address)
-        else:
-            server = await self.loop.create_server(protocol_factory, host=bind_address[0], port=bind_address[1])
-
+        server = None
+        sock = None
+        handler_registered = False
         try:
+            # 1. Start Lifespan for ASGI
+            if self.is_asgi:
+                self._lifespan_queue = asyncio.Queue()
+                self._lifespan_task = asyncio.create_task(self._run_lifespan())
+                await self._lifespan_queue.put({"type": "lifespan.startup"})
+                try:
+                    timeout = self.kwargs.get("startup_timeout", 55.0)
+                    await asyncio.wait_for(self._startup_event.wait(), timeout=timeout)
+                except TimeoutError:
+                    logger.error("ASGI Lifespan startup timed out")
+                self.startup_complete = True
+
+            # 2. Setup Signals
+            # SIGINT (Ctrl+C) is handled by asyncio itself (raising CancelledError),
+            # so we only explicitly handle SIGTERM for graceful shutdown.
+            try:
+                self.loop.add_signal_handler(signal.SIGTERM, self.stop)
+                handler_registered = True
+            except NotImplementedError:
+                logger.warning("SIGTERM handler not supported on this platform")
+            except (ValueError, RuntimeError) as e:
+                logger.warning(f"Failed to register SIGTERM handler: {e}")
+
+            # 3. Setup Socket and Server
+            if not self.is_asgi:
+                from concurrent.futures import ThreadPoolExecutor
+
+                executor = ThreadPoolExecutor(
+                    max_workers=self.kwargs.get("max_workers"),
+                    thread_name_prefix="wsgi-worker",
+                )
+
+            def protocol_factory():
+                if self.is_asgi:
+                    return FastCGIASGIProtocol(self.app, self)
+                else:
+                    return FastCGIWSGIProtocol(self.app, executor, self)
+
+            if bind_address is None:
+                # Use socket.fromfd to probe the family without closing the original fd=0.
+                try:
+                    probe_sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, socket.AF_INET, socket.SOCK_STREAM)
+                    try:
+                        # 39 is SO_DOMAIN on Linux.
+                        family = probe_sock.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_DOMAIN", 39))
+                    except (AttributeError, OSError):
+                        family = socket.AF_INET
+                    probe_sock.close()
+                except Exception:
+                    family = socket.AF_INET
+
+                if family == socket.AF_UNIX:
+                    sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, socket.AF_UNIX, socket.SOCK_STREAM)
+                    import sys
+
+                    try:
+                        if sys.version_info >= (3, 13):
+                            server = await self.loop.create_unix_server(
+                                protocol_factory, sock=sock, cleanup_socket=False
+                            )
+                        else:
+                            server = await self.loop.create_unix_server(protocol_factory, sock=sock)
+                        sock = None
+                    except BaseException:
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except Exception:
+                                pass
+                            sock = None
+                        raise
+                else:
+                    sock = socket.fromfd(FCGI_LISTENSOCK_FILENO, family, socket.SOCK_STREAM)
+                    try:
+                        server = await self.loop.create_server(protocol_factory, sock=sock)
+                        sock = None
+                    except BaseException:
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except Exception:
+                                pass
+                            sock = None
+                        raise
+            elif isinstance(bind_address, str):
+                if os.path.exists(bind_address):
+                    import stat
+
+                    try:
+                        st = os.stat(bind_address)
+                        if stat.S_ISSOCK(st.st_mode):
+                            os.unlink(bind_address)
+                    except OSError:
+                        pass
+                server = await self.loop.create_unix_server(protocol_factory, path=bind_address)
+            else:
+                server = await self.loop.create_server(protocol_factory, host=bind_address[0], port=bind_address[1])
+
             await self._stop_event.wait()
         finally:
-            # 4. Graceful Shutdown
-            # Stop accepting new connections.
-            server.close()
-
-            # Signal all active protocols to abort their in-flight requests,
-            # releasing any workers/tasks blocked on request input.
-            for proto in list(self.protocols):
-                if proto.adapter:
-                    proto.adapter.close_all()
-
-            shutdown_timeout = self.kwargs.get("shutdown_timeout", 55.0)
-            if self.is_asgi:
-                await self._lifespan_queue.put({"type": "lifespan.shutdown"})
+            # Close dup fd if still owned (bind failure before transfer).
+            if sock is not None:
                 try:
-                    await asyncio.wait_for(self._shutdown_event.wait(), timeout=shutdown_timeout)
-                except TimeoutError:
-                    logger.error("ASGI Lifespan shutdown timed out")
+                    sock.close()
+                except Exception:
+                    pass
 
-                # Wait for all individual request tasks and their cancellation timers
-                wait_tasks = []
+            # 4. Graceful Shutdown (only if server was successfully created)
+            if server is not None:
+                # Stop accepting new connections.
+                server.close()
+
+                # Signal all active protocols to abort their in-flight requests,
+                # releasing any workers/tasks blocked on request input.
                 for proto in list(self.protocols):
-                    if proto.adapter and hasattr(proto.adapter, "wait_all"):
-                        wait_tasks.append(proto.adapter.wait_all())
+                    if proto.adapter:
+                        proto.adapter.close_all()
 
-                if wait_tasks:
+                shutdown_timeout = self.kwargs.get("shutdown_timeout", 55.0)
+                if self.is_asgi:
                     try:
-                        await asyncio.wait_for(asyncio.gather(*wait_tasks), timeout=shutdown_timeout)
+                        await self._lifespan_queue.put({"type": "lifespan.shutdown"})
+                    except Exception:
+                        pass
+                    try:
+                        await asyncio.wait_for(self._shutdown_event.wait(), timeout=shutdown_timeout)
                     except TimeoutError:
-                        logger.error("ASGI tasks cleanup timed out")
+                        logger.error("ASGI Lifespan shutdown timed out")
+                    except asyncio.CancelledError:
+                        pass
 
-                if self._lifespan_task:
-                    self._lifespan_task.cancel()
-            elif executor:
+                    # Wait for all individual request tasks and their cancellation timers
+                    wait_tasks = []
+                    for proto in list(self.protocols):
+                        if proto.adapter and hasattr(proto.adapter, "wait_all"):
+                            wait_tasks.append(proto.adapter.wait_all())
+
+                    if wait_tasks:
+                        try:
+                            await asyncio.wait_for(asyncio.gather(*wait_tasks), timeout=shutdown_timeout)
+                        except TimeoutError:
+                            logger.error("ASGI tasks cleanup timed out")
+                        except asyncio.CancelledError:
+                            pass
+
+                    if self._lifespan_task:
+                        self._lifespan_task.cancel()
+                        try:
+                            await self._lifespan_task
+                        except asyncio.CancelledError:
+                            pass
+                        except Exception:
+                            pass
+                elif executor:
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(executor.shutdown), timeout=shutdown_timeout)
+                    except TimeoutError:
+                        logger.error("WSGI thread pool shutdown timed out")
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        logger.exception("Error during WSGI executor shutdown")
+
+                # Close any remaining transports so that wait_closed() cannot block
+                # on a client that keeps its socket open. Since Python 3.12,
+                # Server.wait_closed() waits for all active connections to end.
+                for proto in list(self.protocols):
+                    if proto.transport is not None and not proto.transport.is_closing():
+                        try:
+                            proto.transport.close()
+                        except Exception:
+                            pass
+
                 try:
-                    await asyncio.wait_for(asyncio.to_thread(executor.shutdown), timeout=shutdown_timeout)
-                except TimeoutError:
-                    logger.error("WSGI thread pool shutdown timed out")
+                    await server.wait_closed()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+            else:
+                # Server was never created (bind failure): still clean up
+                # lifespan and executor so they don't leak.
+                if self.is_asgi and self._lifespan_task:
+                    self._lifespan_task.cancel()
+                    try:
+                        await self._lifespan_task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        pass
+                elif executor:
+                    try:
+                        executor.shutdown(wait=False, cancel_futures=True)
+                    except Exception:
+                        pass
 
-            # Close any remaining transports so that wait_closed() cannot block
-            # on a client that keeps its socket open. Since Python 3.12,
-            # Server.wait_closed() waits for all active connections to end.
-            for proto in list(self.protocols):
-                if proto.transport is not None and not proto.transport.is_closing():
-                    proto.transport.close()
-
-            await server.wait_closed()
+            # Remove signal handler if registered.
+            if handler_registered:
+                try:
+                    self.loop.remove_signal_handler(signal.SIGTERM)
+                except Exception:
+                    pass
 
     async def _run_lifespan(self):
         scope = {
