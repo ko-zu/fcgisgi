@@ -133,6 +133,11 @@ class FastCGIConnection:
         elif type_ == FCGI_PARAMS:
             if request_id in self._requests:
                 if content:
+                    # No size cap on accumulated params is intentional. This
+                    # server runs behind a trusted web server, which is the trust
+                    # boundary and already bounds request/header size. Adding a
+                    # cap here would duplicate that policy and could reject
+                    # legitimate requests.
                     self._requests[request_id]["params"].extend(content)
                     return None
                 else:
