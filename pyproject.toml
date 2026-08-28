@@ -22,12 +22,17 @@ classifiers = [
 "Homepage" = "https://github.com/ko-zu/fcgisgi"
 "Bug Tracker" = "https://github.com/ko-zu/fcgisgi/issues"
 
-[tool.black]
-line-length = 119
+[tool.setuptools]
+packages = ["fcgisgi"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 119
-
 lint.select = ["E", "F", "UP"]
 
