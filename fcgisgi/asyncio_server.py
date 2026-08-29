@@ -12,6 +12,16 @@ from .wsgi_adapter import WSGIAdapter
 
 logger = logging.getLogger(__name__)
 
+# Module-level constants so tests (and embedders) can monkey-patch timeouts.
+# Grace window to flush OVERLOADED responses after a lifespan startup failure.
+STARTUP_FAILED_GRACE = 0.5
+# Bound for awaiting cancellation of the lifespan task itself.
+LIFESPAN_CANCEL_TIMEOUT = 2.0
+# Bound for server.wait_closed() after transports have been force-closed.
+WAIT_CLOSED_TIMEOUT = 2.0
+DEFAULT_STARTUP_TIMEOUT = 55.0
+DEFAULT_SHUTDOWN_TIMEOUT = 55.0
+
 
 class FastCGIASGIProtocol(asyncio.Protocol):
     """ASGI specific protocol implementation."""
@@ -31,7 +41,7 @@ class FastCGIASGIProtocol(asyncio.Protocol):
             on_close=self.transport.close,
             force_script_name=self.server.force_script_name,
             lifespan_state=self.server.lifespan_state,
-            shutdown_timeout=self.server.kwargs.get("shutdown_timeout", 55.0),
+            shutdown_timeout=self.server.kwargs.get("shutdown_timeout", DEFAULT_SHUTDOWN_TIMEOUT),
             server=self.server,
         )
 
@@ -151,7 +161,7 @@ class Server:
                 self._lifespan_task = asyncio.create_task(self._run_lifespan())
                 await self._lifespan_queue.put({"type": "lifespan.startup"})
                 try:
-                    timeout = self.kwargs.get("startup_timeout", 55.0)
+                    timeout = self.kwargs.get("startup_timeout", DEFAULT_STARTUP_TIMEOUT)
                     await asyncio.wait_for(self._startup_event.wait(), timeout=timeout)
                 except TimeoutError:
                     logger.error("ASGI Lifespan startup timed out")
@@ -257,7 +267,7 @@ class Server:
                 # and can drop the OVERLOADED response). 0.5s is still
                 # negligible vs. the default 55s startup timeout and keeps
                 # shutdown prompt while making the grace window robust.
-                self.loop.call_later(0.5, self.stop)
+                self.loop.call_later(STARTUP_FAILED_GRACE, self.stop)
             await self._stop_event.wait()
         finally:
             # Close dup fd if still owned (bind failure before transfer).
@@ -278,7 +288,7 @@ class Server:
                     if proto.adapter:
                         proto.adapter.close_all()
 
-                shutdown_timeout = self.kwargs.get("shutdown_timeout", 55.0)
+                shutdown_timeout = self.kwargs.get("shutdown_timeout", DEFAULT_SHUTDOWN_TIMEOUT)
                 if self.is_asgi:
                     try:
                         await self._lifespan_queue.put({"type": "lifespan.shutdown"})
@@ -332,7 +342,7 @@ class Server:
                     if self._lifespan_task:
                         self._lifespan_task.cancel()
                         try:
-                            await asyncio.wait_for(self._lifespan_task, timeout=2.0)
+                            await asyncio.wait_for(self._lifespan_task, timeout=LIFESPAN_CANCEL_TIMEOUT)
                         except TimeoutError:
                             logger.error("ASGI lifespan cancel timed out")
                         except asyncio.CancelledError:
@@ -360,7 +370,7 @@ class Server:
                             pass
 
                 try:
-                    await asyncio.wait_for(server.wait_closed(), timeout=2.0)
+                    await asyncio.wait_for(server.wait_closed(), timeout=WAIT_CLOSED_TIMEOUT)
                 except TimeoutError:
                     logger.error("Server wait_closed timed out")
                 except asyncio.CancelledError:
@@ -373,7 +383,7 @@ class Server:
                 if self.is_asgi and self._lifespan_task:
                     self._lifespan_task.cancel()
                     try:
-                        await asyncio.wait_for(self._lifespan_task, timeout=2.0)
+                        await asyncio.wait_for(self._lifespan_task, timeout=LIFESPAN_CANCEL_TIMEOUT)
                     except TimeoutError:
                         logger.error("ASGI lifespan cancel timed out")
                     except asyncio.CancelledError:

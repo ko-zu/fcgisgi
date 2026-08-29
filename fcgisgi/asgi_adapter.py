@@ -25,6 +25,11 @@ class DisconnectedError(OSError):
     pass
 
 
+# Default grace for aborted requests before hard cancel. Module-level so
+# tests can monkey-patch it (resolved at __init__ time, not def time).
+DEFAULT_SHUTDOWN_TIMEOUT = 55.0
+
+
 @dataclass
 class ASGIRequest:
     id: int
@@ -45,7 +50,7 @@ class ASGIAdapter:
         on_close: Callable[[], None],
         force_script_name: str | None = None,
         lifespan_state: dict[str, Any] | None = None,
-        shutdown_timeout: float = 55.0,
+        shutdown_timeout: float | None = None,
         server: Any | None = None,
     ):
         self.app = app
@@ -57,7 +62,8 @@ class ASGIAdapter:
         self.server = server
         self.force_script_name = force_script_name
         self.lifespan_state = lifespan_state or {}
-        self.shutdown_timeout = shutdown_timeout
+        # Resolve at runtime so patching DEFAULT_SHUTDOWN_TIMEOUT takes effect.
+        self.shutdown_timeout = DEFAULT_SHUTDOWN_TIMEOUT if shutdown_timeout is None else shutdown_timeout
         self._cancel_tasks = set()
 
     def _is_startup_complete(self) -> bool:
