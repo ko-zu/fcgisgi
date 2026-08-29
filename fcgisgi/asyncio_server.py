@@ -320,7 +320,9 @@ class Server:
                     if self._lifespan_task:
                         self._lifespan_task.cancel()
                         try:
-                            await self._lifespan_task
+                            await asyncio.wait_for(self._lifespan_task, timeout=2.0)
+                        except TimeoutError:
+                            logger.error("ASGI lifespan cancel timed out")
                         except asyncio.CancelledError:
                             pass
                         except Exception:
@@ -346,7 +348,9 @@ class Server:
                             pass
 
                 try:
-                    await server.wait_closed()
+                    await asyncio.wait_for(server.wait_closed(), timeout=2.0)
+                except TimeoutError:
+                    logger.error("Server wait_closed timed out")
                 except asyncio.CancelledError:
                     pass
                 except Exception:
@@ -357,7 +361,9 @@ class Server:
                 if self.is_asgi and self._lifespan_task:
                     self._lifespan_task.cancel()
                     try:
-                        await self._lifespan_task
+                        await asyncio.wait_for(self._lifespan_task, timeout=2.0)
+                    except TimeoutError:
+                        logger.error("ASGI lifespan cancel timed out")
                     except asyncio.CancelledError:
                         pass
                     except Exception:
