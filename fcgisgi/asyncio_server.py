@@ -285,37 +285,50 @@ class Server:
                         await self._lifespan_queue.put({"type": "lifespan.shutdown"})
                     except Exception:
                         pass
+
+                    # Fire lifespan.shutdown and request disconnects concurrently
+                    # and wait up to shutdown_timeout for both. Use asyncio.wait
+                    # to distinguish which part timed out for proper logging.
                     try:
-                        await asyncio.wait_for(self._shutdown_event.wait(), timeout=shutdown_timeout)
-                    except TimeoutError:
-                        logger.error("ASGI Lifespan shutdown timed out")
+                        lifespan_wait_task = asyncio.create_task(self._shutdown_event.wait())
+                        request_wait_tasks: list[asyncio.Task] = []
+                        for proto in list(self.protocols):
+                            if proto.adapter and hasattr(proto.adapter, "wait_all"):
+                                request_wait_tasks.append(asyncio.create_task(proto.adapter.wait_all()))
+
+                        all_wait_tasks: list[asyncio.Task] = [lifespan_wait_task] + request_wait_tasks
+                        if all_wait_tasks:
+                            done, pending = await asyncio.wait(all_wait_tasks, timeout=shutdown_timeout)
+
+                            if lifespan_wait_task in pending:
+                                logger.error("ASGI Lifespan shutdown timed out")
+                                lifespan_wait_task.cancel()
+                                try:
+                                    await lifespan_wait_task
+                                except (asyncio.CancelledError, Exception):
+                                    pass
+                            # Propagate cancellation to pending request waits
+                            # without awaiting shielded tasks propagation.
+                            pending_requests = [t for t in request_wait_tasks if t in pending]
+                            if pending_requests:
+                                logger.error("ASGI tasks cleanup timed out")
+                                # Force-cancel remaining tasks and their timers and
+                                # proceed immediately to close transports. Do not
+                                # wait for cancellation to propagate, as shielded
+                                # tasks are expected to be short-lived; persisting
+                                # beyond this point is an application bug.
+                                for proto in list(self.protocols):
+                                    if proto.adapter and hasattr(proto.adapter, "cancel_all_tasks"):
+                                        try:
+                                            proto.adapter.cancel_all_tasks()
+                                        except Exception:
+                                            pass
+                                for t in pending_requests:
+                                    t.cancel()
+                                # Consume cancellation without propagating shielded-task hang
+                                await asyncio.gather(*pending_requests, return_exceptions=True)
                     except asyncio.CancelledError:
                         pass
-
-                    # Wait for all individual request tasks and their cancellation timers
-                    wait_tasks = []
-                    for proto in list(self.protocols):
-                        if proto.adapter and hasattr(proto.adapter, "wait_all"):
-                            wait_tasks.append(proto.adapter.wait_all())
-
-                    if wait_tasks:
-                        try:
-                            await asyncio.wait_for(asyncio.gather(*wait_tasks), timeout=shutdown_timeout)
-                        except TimeoutError:
-                            logger.error("ASGI tasks cleanup timed out")
-                            # Force-cancel remaining tasks and their timers and
-                            # proceed immediately to close transports. Do not
-                            # wait for cancellation to propagate, as shielded
-                            # tasks are expected to be short-lived; persisting
-                            # beyond this point is an application bug.
-                            for proto in list(self.protocols):
-                                if proto.adapter and hasattr(proto.adapter, "cancel_all_tasks"):
-                                    try:
-                                        proto.adapter.cancel_all_tasks()
-                                    except Exception:
-                                        pass
-                        except asyncio.CancelledError:
-                            pass
 
                     if self._lifespan_task:
                         self._lifespan_task.cancel()
