@@ -73,8 +73,13 @@ class TestWSGIStdinDeadlock(unittest.IsolatedAsyncioTestCase):
             proto.data_received(header_params + params_data + header_params_eof)
 
             # Wait until the app is actually running (worker saturated).
-            while not started.is_set():
-                await asyncio.sleep(0.01)
+            # Bounded so a regression in the spawn path fails instead of
+            # hanging the suite forever.
+            async def wait_started():
+                while not started.is_set():
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_started(), timeout=3.0)
 
             # STDIN data, then EOF. Must be delivered without a free worker.
             body = b"payload-body"
