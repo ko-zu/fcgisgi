@@ -160,6 +160,22 @@ class ASGIAdapter:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def cancel_all_tasks(self):
+        """Force-cancel all request tasks and their delayed-cancel timers.
+
+        Used on shutdown timeout to cancel everything including timers and
+        proceed immediately to close transports. Shielded tasks are expected
+        to be short-lived; if they persist it is an application bug.
+        """
+        for req in list(self._requests.values()):
+            if req.task and not req.task.done():
+                req.task.cancel()
+            if req.cancel_task and not req.cancel_task.done():
+                req.cancel_task.cancel()
+        for t in list(self._cancel_tasks):
+            if not t.done():
+                t.cancel()
+
     def close_all(self):
         """Abort all active requests in this connection."""
         for request_id in list(self._requests.keys()):

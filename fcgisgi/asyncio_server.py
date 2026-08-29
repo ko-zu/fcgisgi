@@ -303,6 +303,17 @@ class Server:
                             await asyncio.wait_for(asyncio.gather(*wait_tasks), timeout=shutdown_timeout)
                         except TimeoutError:
                             logger.error("ASGI tasks cleanup timed out")
+                            # Force-cancel remaining tasks and their timers and
+                            # proceed immediately to close transports. Do not
+                            # wait for cancellation to propagate, as shielded
+                            # tasks are expected to be short-lived; persisting
+                            # beyond this point is an application bug.
+                            for proto in list(self.protocols):
+                                if proto.adapter and hasattr(proto.adapter, "cancel_all_tasks"):
+                                    try:
+                                        proto.adapter.cancel_all_tasks()
+                                    except Exception:
+                                        pass
                         except asyncio.CancelledError:
                             pass
 
