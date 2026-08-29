@@ -29,7 +29,6 @@ class FastCGIASGIProtocol(asyncio.Protocol):
             self.app,
             self.transport.write,
             on_close=self.transport.close,
-            startup_complete=self.server.startup_complete,
             force_script_name=self.server.force_script_name,
             lifespan_state=self.server.lifespan_state,
             shutdown_timeout=self.server.kwargs.get("shutdown_timeout", 55.0),

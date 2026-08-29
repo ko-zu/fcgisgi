@@ -43,7 +43,6 @@ class ASGIAdapter:
         app: Callable,
         send_func: Callable[[bytes], None],
         on_close: Callable[[], None],
-        startup_complete: bool = True,
         force_script_name: str | None = None,
         lifespan_state: dict[str, Any] | None = None,
         shutdown_timeout: float = 55.0,
@@ -55,7 +54,6 @@ class ASGIAdapter:
         self.fcgi = FastCGIConnection()
         self._requests: dict[int, ASGIRequest] = {}
         self._keep_conn = True
-        self._startup_complete = startup_complete
         self.server = server
         self.force_script_name = force_script_name
         self.lifespan_state = lifespan_state or {}
@@ -63,12 +61,13 @@ class ASGIAdapter:
         self._cancel_tasks = set()
 
     def _is_startup_complete(self) -> bool:
-        # Prefer the live server flag when available so that a later
-        # lifespan failure is immediately visible as OVERLOADED without
-        # depending on the snapshot taken at connection_made.
-        if self.server is not None:
-            return self.server.startup_complete
-        return self._startup_complete
+        # The server owns the lifespan state, so read it live: a later
+        # lifespan failure is immediately visible as OVERLOADED.
+        # Without a server (standalone/test usage) there is no lifespan
+        # to wait for, so treat startup as complete.
+        if self.server is None:
+            return True
+        return self.server.startup_complete
 
     def handle_data(self, data: bytes):
         events = self.fcgi.feed_data(data)

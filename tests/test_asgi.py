@@ -37,7 +37,7 @@ class TestASGIAdapter(unittest.IsolatedAsyncioTestCase):
                     }
                 )
 
-        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None, startup_complete=True)
+        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None)
 
         # Start request
         content = struct.pack(FCGI_BEGIN_REQUEST_BODY_FORMAT, 1, 1)
@@ -62,7 +62,7 @@ class TestASGIAdapter(unittest.IsolatedAsyncioTestCase):
             if scope["type"] == "http":
                 raise Exception("App crashed")
 
-        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None, startup_complete=True)
+        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None)
 
         # Start request
         content = struct.pack(FCGI_BEGIN_REQUEST_BODY_FORMAT, 1, 1)
@@ -92,7 +92,7 @@ class TestASGIAdapter(unittest.IsolatedAsyncioTestCase):
                     if "Unsupported ASGI message type" in str(e):
                         error_caught = True
 
-        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None, startup_complete=True)
+        adapter = ASGIAdapter(app, self.send_func, on_close=lambda: None)
 
         # Start request
         content = struct.pack(FCGI_BEGIN_REQUEST_BODY_FORMAT, 1, 1)
