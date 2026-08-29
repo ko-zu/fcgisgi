@@ -64,7 +64,11 @@ class TestGracefulShutdown(unittest.IsolatedAsyncioTestCase):
             start_response("200 OK", [("Content-Type", "text/plain")])
             return [b"got:" + body]
 
-        port = 9211
+        # Ephemeral port to avoid collisions with other tests/runners.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind((HOST, 0))
+        port = probe.getsockname()[1]
+        probe.close()
         server = Server(app, is_asgi=False, max_workers=4, shutdown_timeout=10.0)
         run_task = asyncio.create_task(server.run((HOST, port)))
         await asyncio.sleep(0.3)

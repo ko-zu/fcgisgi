@@ -23,12 +23,7 @@ class TestASGILifespan(unittest.IsolatedAsyncioTestCase):
 
         server = Server(app, startup_timeout=0.1, shutdown_timeout=0.1)
 
-        # Test startup via run (partially) or internal methods
-        # To keep it simple, we test the Server's lifespan management
-        server.loop = asyncio.get_running_loop()
-        server._stop_event = asyncio.Event()
-
-        # Let's simulate a quick run/stop.
+        # run() manages loop/stop event and the lifespan task internally.
         server_task = asyncio.create_task(server.run(("127.0.0.1", 0)))
         await asyncio.sleep(0.1)
         self.assertTrue(startup_called)

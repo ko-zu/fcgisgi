@@ -1,12 +1,13 @@
 import unittest
 import asyncio
+import signal
 import socket
 from fcgisgi import Server
 
 
 class TestBindFailureLeak(unittest.IsolatedAsyncioTestCase):
     async def test_wsgi_bind_failure_does_not_leak(self):
-        """Bind failure must not leak executor/handler and must not hang."""
+        """Bind failure must release the SIGTERM handler and not hang."""
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", 0))
@@ -17,12 +18,14 @@ class TestBindFailureLeak(unittest.IsolatedAsyncioTestCase):
             start_response("200 OK", [])
             return [b"hi"]
 
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         server = Server(app, is_asgi=False, max_workers=2)
         try:
             with self.assertRaises(OSError):
                 await asyncio.wait_for(server.run(("127.0.0.1", port)), timeout=2.0)
-            # No hang -> pass
-            self.assertEqual(len(server.protocols), 0)
+            # run() registers the handler before binding and must remove it
+            # on bind failure, otherwise SIGTERM handling leaks into the caller.
+            self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         finally:
             s.close()
             await asyncio.sleep(0.1)

@@ -18,15 +18,6 @@ class TestASGIDisconnect(unittest.IsolatedAsyncioTestCase):
 
         async def app(scope, receive, send):
             nonlocal disconnected, task_cancelled
-            if scope["type"] == "lifespan":
-                while True:
-                    msg = await receive()
-                    if msg["type"] == "lifespan.startup":
-                        await send({"type": "lifespan.startup.complete"})
-                    elif msg["type"] == "lifespan.shutdown":
-                        await send({"type": "lifespan.shutdown.complete"})
-                        return
-
             try:
                 while True:
                     message = await receive()
