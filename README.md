@@ -115,6 +115,7 @@ You can pass additional configuration parameters to `run_asgi_server` or `run_ws
 - `shutdown_timeout` (float): Timeout for graceful shutdown on SIGTERM (default: `55.0`).
 - `max_workers` (int): Maximum number of worker threads for WSGI applications (passed to `ThreadPoolExecutor`).
 - `force_script_name` (str): Override the `SCRIPT_NAME` (WSGI) or `root_path` (ASGI) parameter. Useful for normalizing routing behind a prefix.
+- `encoding` (str): Character encoding used instead of `"latin-1"` for `FCGI_PARAMS` and CGI status/response headers (default: `"latin-1"`). Useful for `utf-8` or EBCDIC environments such as `cp037` or `cp1047`. Request and response `bytes` bodies are passed through unmodified.
 
 Example:
 ```python

@@ -1,4 +1,5 @@
 import asyncio
+import codecs
 from dataclasses import dataclass
 from typing import Any
 from collections.abc import Callable
@@ -52,7 +53,11 @@ class ASGIAdapter:
         lifespan_state: dict[str, Any] | None = None,
         shutdown_timeout: float | None = None,
         server: Any | None = None,
+        encoding: str = "latin-1",
     ):
+        self.encoding = encoding
+        self._is_default_encoding = codecs.lookup(encoding).name == "iso8859-1"
+        self._crlf = "\r\n".encode(encoding)
         self.app = app
         self.send_func = send_func
         self.on_close = on_close
@@ -186,21 +191,43 @@ class ASGIAdapter:
         for request_id in list(self._requests.keys()):
             self._abort_request(request_id)
 
+    def _to_asgi_bytes(self, raw: bytes) -> bytes:
+        if self._is_default_encoding:
+            return raw
+        text = raw.decode(self.encoding, "surrogateescape")
+        try:
+            return text.encode("latin-1")
+        except UnicodeEncodeError:
+            return text.encode("utf-8", "surrogateescape")
+
+    @staticmethod
+    def _from_asgi_bytes(raw: bytes) -> str:
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
+
     def _build_scope(self, request_id: int, params: list[tuple[bytes, bytes]]) -> dict[str, Any]:
-        # Use reversed() before dict() to ensure that if duplicate keys exist for metadata
-        # (like REQUEST_METHOD), the FIRST occurrence in the original params list is prioritized.
-        p = dict(reversed(params))
+        # Decode parameter keys using the configured encoding, preserving first-wins
+        # prioritization via reversed() for metadata keys.
+        decoded_pairs = [(k.decode(self.encoding, "surrogateescape"), v) for k, v in params]
+        p = dict(reversed(decoded_pairs))
+        text_encoding = "utf-8" if self._is_default_encoding else self.encoding
 
         # According to CGI spec:
-        # - SCRIPT_NAME and PATH_INFO are expected to be percent-decoded (usually UTF-8).
-        # - QUERY_STRING and REQUEST_URI are usually raw percent-encoded ASCII/latin-1.
-        # ASGI expects 'path' to be a decoded string and 'raw_path' to be the original bytes.
+        # - SCRIPT_NAME and PATH_INFO are expected to be percent-decoded (usually UTF-8, or self.encoding).
+        # - QUERY_STRING and REQUEST_URI are usually raw percent-encoded ASCII/latin-1 (or self.encoding).
+        # ASGI expects 'path' to be a decoded string and 'raw_path'/'query_string'/'headers' to be ASCII/latin-1 bytes.
         scope = {
             "type": "http",
             "asgi": {"version": "3.0", "spec_version": "2.4"},
-            "method": p.get(b"REQUEST_METHOD", b"GET").decode("latin-1"),
-            "query_string": p.get(b"QUERY_STRING", b""),
-            "scheme": p.get(b"HTTPS") in (b"on", b"1") and "https" or "http",
+            "method": p["REQUEST_METHOD"].decode(self.encoding, "surrogateescape") if "REQUEST_METHOD" in p else "GET",
+            "query_string": self._to_asgi_bytes(p["QUERY_STRING"]) if "QUERY_STRING" in p else b"",
+            "scheme": (
+                "https"
+                if ("HTTPS" in p and p["HTTPS"].decode(self.encoding, "surrogateescape") in ("on", "1"))
+                else "http"
+            ),
             "state": self.lifespan_state.copy(),
             "extensions": {
                 "fcgisgi": {"fcgi_params": list(params)},
@@ -210,42 +237,49 @@ class ASGIAdapter:
         if self.force_script_name is not None:
             scope["root_path"] = self.force_script_name
         else:
-            scope["root_path"] = p.get(b"SCRIPT_NAME", b"").decode("utf-8", "surrogateescape")
+            scope["root_path"] = (
+                p["SCRIPT_NAME"].decode(text_encoding, "surrogateescape") if "SCRIPT_NAME" in p else ""
+            )
 
-        scope["path"] = scope["root_path"] + p.get(b"PATH_INFO", b"").decode("utf-8", "surrogateescape")
+        scope["path"] = scope["root_path"] + (
+            p["PATH_INFO"].decode(text_encoding, "surrogateescape") if "PATH_INFO" in p else ""
+        )
 
-        if b"REQUEST_URI" in p:
-            scope["raw_path"] = p[b"REQUEST_URI"].split(b"?", 1)[0]
+        if "REQUEST_URI" in p:
+            scope["raw_path"] = self._to_asgi_bytes(p["REQUEST_URI"]).split(b"?", 1)[0]
 
         # Normalize HTTP version string to follow ASGI spec (e.g., "1.1", "2", "3")
-        http_version = p.get(b"SERVER_PROTOCOL", b"HTTP/1.1").decode("latin-1").split("/")[-1]
+        raw_protocol = (
+            p["SERVER_PROTOCOL"].decode(self.encoding, "surrogateescape") if "SERVER_PROTOCOL" in p else "HTTP/1.1"
+        )
+        http_version = raw_protocol.split("/")[-1]
         if http_version in ("2.0", "3.0"):
             http_version = http_version[0]
         elif http_version not in ("1.0", "1.1", "2", "3"):
             http_version = "1.1"
         scope["http_version"] = http_version
 
-        if b"REMOTE_ADDR" in p:
+        if "REMOTE_ADDR" in p:
             scope["client"] = (
-                p[b"REMOTE_ADDR"].decode("utf-8", "surrogateescape"),
-                int(p[b"REMOTE_PORT"]) if b"REMOTE_PORT" in p else 0,
+                p["REMOTE_ADDR"].decode(text_encoding, "surrogateescape"),
+                int(p["REMOTE_PORT"].decode(self.encoding)) if "REMOTE_PORT" in p else 0,
             )
-        if b"SERVER_ADDR" in p:
+        if "SERVER_ADDR" in p:
             scope["server"] = (
-                p[b"SERVER_ADDR"].decode("utf-8", "surrogateescape"),
-                int(p[b"SERVER_PORT"]) if b"SERVER_PORT" in p else None,
+                p["SERVER_ADDR"].decode(text_encoding, "surrogateescape"),
+                int(p["SERVER_PORT"].decode(self.encoding)) if "SERVER_PORT" in p else None,
             )
 
         # Process headers: Preserve all duplicate headers as per ASGI spec.
         # Headers are converted from HTTP_VAR_NAME to header-name format.
         headers = []
-        for k, v in params:
-            if k.startswith(b"HTTP_"):
-                header_name = k[5:].replace(b"_", b"-").lower()
-                headers.append((header_name, v))
-            elif k in (b"CONTENT_TYPE", b"CONTENT_LENGTH"):
-                header_name = k.replace(b"_", b"-").lower()
-                headers.append((header_name, v))
+        for k_str, v in decoded_pairs:
+            if k_str.startswith("HTTP_"):
+                header_name = k_str[5:].replace("_", "-").lower().encode("latin-1", "surrogateescape")
+                headers.append((header_name, self._to_asgi_bytes(v)))
+            elif k_str in ("CONTENT_TYPE", "CONTENT_LENGTH"):
+                header_name = k_str.replace("_", "-").lower().encode("latin-1", "surrogateescape")
+                headers.append((header_name, self._to_asgi_bytes(v)))
         scope["headers"] = headers
         return scope
 
@@ -264,10 +298,16 @@ class ASGIAdapter:
                     req.response_started = True
                     status = message["status"]
                     headers = message.get("headers", [])
-                    res = [f"Status: {status}\r\n".encode("latin-1")]
-                    for name, value in headers:
-                        res.append(name + b": " + value + b"\r\n")
-                    res.append(b"\r\n")
+                    res = [f"Status: {status}\r\n".encode(self.encoding)]
+                    if self._is_default_encoding:
+                        for name, value in headers:
+                            res.append(name + b": " + value + b"\r\n")
+                        res.append(b"\r\n")
+                    else:
+                        for name, value in headers:
+                            header_line = f"{self._from_asgi_bytes(name)}: {self._from_asgi_bytes(value)}\r\n"
+                            res.append(header_line.encode(self.encoding))
+                        res.append(self._crlf)
                     self.send_func(self.fcgi.send_stdout(request_id, b"".join(res)))
                 elif message["type"] == "http.response.body":
                     body = message.get("body", b"")

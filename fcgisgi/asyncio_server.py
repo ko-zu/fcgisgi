@@ -1,4 +1,5 @@
 import asyncio
+import codecs
 import signal
 import socket
 import os
@@ -43,6 +44,7 @@ class FastCGIASGIProtocol(asyncio.Protocol):
             lifespan_state=self.server.lifespan_state,
             shutdown_timeout=self.server.kwargs.get("shutdown_timeout", DEFAULT_SHUTDOWN_TIMEOUT),
             server=self.server,
+            encoding=self.server.encoding,
         )
 
     def data_received(self, data):
@@ -89,6 +91,7 @@ class FastCGIWSGIProtocol(asyncio.Protocol):
             loop.call_soon_threadsafe,
             on_close=self.transport.close,
             force_script_name=self.server.force_script_name,
+            encoding=self.server.encoding,
         )
 
     def data_received(self, data):
@@ -120,12 +123,15 @@ class Server:
             startup_timeout (float): ASGI lifespan startup timeout in seconds (default: 55.0).
             shutdown_timeout (float): Graceful shutdown timeout in seconds (default: 55.0).
             max_workers (int): Maximum threads for WSGI execution (default: None).
+            encoding (str): Character encoding for FastCGI protocol parameters and headers (default: "latin-1").
     """
 
     def __init__(self, app: Callable, is_asgi: bool = True, **kwargs):
         self.app = app
         self.is_asgi = is_asgi
         self.force_script_name = kwargs.get("force_script_name")
+        self.encoding = kwargs.get("encoding", "latin-1")
+        codecs.lookup(self.encoding)
         self.kwargs = kwargs
         self.startup_complete = not is_asgi
         self._startup_failed = False
@@ -451,7 +457,7 @@ async def run_asgi_server(app: Callable, bind_address=None, **kwargs):
     Args:
         app: The ASGI application callable.
         bind_address: Address to bind the server to (TCP tuple, UNIX path, or None for fd=0).
-        **kwargs: Additional configuration (startup_timeout, shutdown_timeout, force_script_name).
+        **kwargs: Additional configuration (startup_timeout, shutdown_timeout, force_script_name, encoding).
     """
     server = Server(app, is_asgi=True, **kwargs)
     await server.run(bind_address)
@@ -464,7 +470,7 @@ async def run_wsgi_server(app: Callable, bind_address=None, **kwargs):
     Args:
         app: The WSGI application callable.
         bind_address: Address to bind the server to (TCP tuple, UNIX path, or None for fd=0).
-        **kwargs: Additional configuration (max_workers, shutdown_timeout, force_script_name).
+        **kwargs: Additional configuration (max_workers, shutdown_timeout, force_script_name, encoding).
     """
     server = Server(app, is_asgi=False, **kwargs)
     await server.run(bind_address)
