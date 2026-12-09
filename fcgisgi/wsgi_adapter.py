@@ -1,3 +1,4 @@
+import codecs
 import io
 import threading
 import queue
@@ -114,7 +115,11 @@ class WSGIAdapter:
         call_soon_func: Callable,
         on_close: Callable[[], None],
         force_script_name: str | None = None,
+        encoding: str = "latin-1",
     ):
+        self.encoding = encoding
+        codecs.lookup(encoding)
+        self._crlf = "\r\n".encode(encoding)
         self.application = application
         self.send_func = send_func
         self.on_close = on_close
@@ -153,8 +158,8 @@ class WSGIAdapter:
                 environ = {}
 
                 for k_bytes, v_bytes in event.params:
-                    k = k_bytes.decode("latin-1")
-                    v = v_bytes.decode("latin-1")
+                    k = k_bytes.decode(self.encoding, "surrogateescape")
+                    v = v_bytes.decode(self.encoding, "surrogateescape")
 
                     if k.startswith("HTTP_"):
                         header_key = k[5:]
@@ -285,16 +290,16 @@ class WSGIAdapter:
 
         # Convert str to bytes if necessary (WSGI spec allows str in some cases)
         if isinstance(data, str):
-            data = data.encode("latin-1")
+            data = data.encode(self.encoding)
 
         request_id = req.id
         try:
             if not req.response_started:
                 status, headers = req.headers_set
-                res = [f"Status: {status}\r\n".encode("latin-1")]
+                res = [f"Status: {status}\r\n".encode(self.encoding)]
                 for name, value in headers:
-                    res.append(f"{name}: {value}\r\n".encode("latin-1"))
-                res.append(b"\r\n")
+                    res.append(f"{name}: {value}\r\n".encode(self.encoding))
+                res.append(self._crlf)
                 self.send_func(self.fcgi.send_stdout(request_id, b"".join(res)))
                 req.response_started = True
 
